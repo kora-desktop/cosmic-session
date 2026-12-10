@@ -44,6 +44,21 @@ const AUTOSTART_DIR: &'static str = "autostart";
 #[cfg(feature = "autostart")]
 const ENVIRONMENT_NAME: &'static str = "COSMIC";
 
+/// What a session that sets no `SESSION_COMPONENTS` starts.
+const DEFAULT_COMPONENTS: &str = "cosmic-app-library,cosmic-launcher,cosmic-workspaces,cosmic-osd,cosmic-bg,cosmic-greeter,cosmic-idle";
+
+/// The programs to start beside the panel and the notifications daemon: the
+/// comma-separated `SESSION_COMPONENTS` when the session sets it, and nothing else.
+fn session_components(listed: Option<&str>) -> Vec<String> {
+	listed
+		.unwrap_or(DEFAULT_COMPONENTS)
+		.split(',')
+		.map(str::trim)
+		.filter(|s| !s.is_empty())
+		.map(str::to_string)
+		.collect()
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
 	color_eyre::install().wrap_err("failed to install color_eyre error handler")?;
@@ -341,24 +356,10 @@ async fn start(
 	);
 	drop(guard);
 
-	let span = info_span!(parent: None, "cosmic-app-library");
-	start_component("cosmic-app-library", span, &process_manager, &env_vars).await;
-
-	// SESSION_COMPONENTS env var allows specifying which components to start (comma-separated)
-	// Defaults to: cosmic-launcher,cosmic-workspaces,cosmic-osd,cosmic-bg,cosmic-greeter,cosmic-idle
-	let default_components =
-		"cosmic-launcher,cosmic-workspaces,cosmic-osd,cosmic-bg,cosmic-greeter,cosmic-idle";
-	let components =
-		std::env::var("SESSION_COMPONENTS").unwrap_or_else(|_| default_components.to_string());
-
-	for component in components
-		.split(',')
-		.map(str::trim)
-		.filter(|s| !s.is_empty())
-	{
-		let component_owned = component.to_string();
-		let span = tracing::span!(parent: None, tracing::Level::INFO, "component", name = %component_owned);
-		start_component(component_owned, span, &process_manager, &env_vars).await;
+	for component in session_components(std::env::var("SESSION_COMPONENTS").ok().as_deref()) {
+		let span =
+			tracing::span!(parent: None, tracing::Level::INFO, "component", name = %component);
+		start_component(component, span, &process_manager, &env_vars).await;
 	}
 
 	#[cfg(feature = "autostart")]
@@ -567,5 +568,26 @@ async fn start_component(
 	{
 		let _enter = stderr_span_clone.enter();
 		error!("failed to start {}: {}", cmd, err);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_session_that_lists_its_components_starts_only_those() {
+		let listed = "cosmic-bg, cosmic-osd,,kora-launcher";
+		assert_eq!(
+			session_components(Some(listed)),
+			["cosmic-bg", "cosmic-osd", "kora-launcher"]
+		);
+	}
+
+	#[test]
+	fn a_session_that_lists_nothing_starts_the_defaults() {
+		let components = session_components(None);
+		assert!(components.iter().any(|c| c == "cosmic-app-library"));
+		assert!(components.iter().any(|c| c == "cosmic-idle"));
 	}
 }
