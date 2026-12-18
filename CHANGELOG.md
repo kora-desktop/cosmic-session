@@ -1,3 +1,11 @@
+## [1.2.11](https://github.com/kora-desktop/cosmic-session/compare/v1.2.10...v1.2.11) (2026-12-18)
+
+
+### Bug Fixes
+
+* **session:** start the app library only when the session lists it ([04c4710](https://github.com/kora-desktop/cosmic-session/commit/04c4710e4c0006d352a0156a70b834a2201d46af))
+* **start-cosmic:** apply the person's own formats at sign-in ([de476ae](https://github.com/kora-desktop/cosmic-session/commit/de476aeca9ea85c7e4a75972ea4c4afcb4fb1472))
+
 ## [1.2.10](https://github.com/playtron-os/cosmic-session/compare/v1.2.9...v1.2.10) (2026-11-06)
 
 
