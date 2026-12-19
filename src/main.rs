@@ -38,7 +38,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, metadata::LevelFilter};
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
-use crate::notifications::notifications_process;
+use crate::notifications::{Peer, notifications_process};
 #[cfg(feature = "autostart")]
 const AUTOSTART_DIR: &'static str = "autostart";
 #[cfg(feature = "autostart")]
@@ -61,6 +61,13 @@ fn session_components(listed: Option<&str>) -> Vec<String> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+	let mut args = env::args_os().skip(1);
+	if args.next().is_some_and(|arg| arg == systemd::EXEC_IN_SCOPE) {
+		let err = systemd::exec_in_scope(args.collect()).await;
+		eprintln!("Failed to start the program: {err}");
+		std::process::exit(127);
+	}
+
 	color_eyre::install().wrap_err("failed to install color_eyre error handler")?;
 
 	let trace = tracing_subscriber::registry();
@@ -318,19 +325,28 @@ async fn start(
 	let panel_span =
 		tracing::span!(parent: None, tracing::Level::INFO, "panel", name = %panel_name);
 
+	let notifications = Peer {
+		span: notifications_span,
+		cmd: notifications_name_static,
+		key: notif_key.clone(),
+		env_vars: daemon_env_vars,
+		scoped: false,
+	};
+	let panel = Peer {
+		span: panel_span,
+		cmd: panel_name_static,
+		key: panel_key.clone(),
+		env_vars: panel_env_vars,
+		scoped: true,
+	};
+
 	let mut guard = notif_key.lock().await;
 	*guard = Some(
 		process_manager
 			.start(notifications_process(
-				notifications_span.clone(),
-				notifications_name_static,
-				notif_key.clone(),
-				daemon_env_vars.clone(),
+				notifications.clone(),
 				daemon_notifications_fd,
-				panel_span.clone(),
-				panel_name_static,
-				panel_key.clone(),
-				panel_env_vars.clone(),
+				panel.clone(),
 			))
 			.await
 			.expect("failed to start notifications daemon"),
@@ -341,15 +357,9 @@ async fn start(
 	*guard = Some(
 		process_manager
 			.start(notifications_process(
-				panel_span,
-				panel_name_static,
-				panel_key.clone(),
-				panel_env_vars,
+				panel,
 				panel_notifications_fd,
-				notifications_span,
-				notifications_name_static,
-				notif_key,
-				daemon_env_vars,
+				notifications,
 			))
 			.await
 			.expect("failed to start panel"),
