@@ -32,10 +32,12 @@ pub fn notifications_process(
 	key: Arc<Mutex<Option<ProcessKey>>>,
 	mut env_vars: Vec<(String, String)>,
 	fd: OwnedFd,
+	scoped: bool,
 	restart_span: tracing::Span,
 	restart_cmd: &'static str,
 	restart_key: Arc<Mutex<Option<ProcessKey>>>,
 	restart_env_vars: Vec<(String, String)>,
+	restart_scoped: bool,
 ) -> Process {
 	env_vars.retain(|v| &v.0 != "WAYLAND_SOCKET");
 
@@ -45,6 +47,11 @@ pub fn notifications_process(
 	Process::new()
 		.with_executable(cmd)
 		.with_fds(move || vec![fd])
+		.with_on_start(move |pman, pkey, _will_restart| async move {
+			if scoped {
+				put_in_scope(&pman, pkey).await;
+			}
+		})
 		.with_on_stdout(move |_, _, line| {
 			let stdout_span = stdout_span.clone();
 			async move {
@@ -85,10 +92,12 @@ pub fn notifications_process(
 				restart_key.clone(),
 				their_env_vars.clone(),
 				their_fd,
+				restart_scoped,
 				span.clone(),
 				cmd,
 				key.clone(),
 				my_env_vars.clone(),
+				scoped,
 			);
 			let restart_key = restart_key.clone();
 
@@ -119,4 +128,22 @@ pub fn notifications_process(
 			}
 		})
 		.with_env(env_vars)
+}
+
+/// Moves a started process into a transient scope of its own, named after its program,
+/// when the session runs under systemd. A failure is logged and the process keeps running.
+pub async fn put_in_scope(pman: &launch_pad::ProcessManager, key: ProcessKey) {
+	#[cfg(feature = "systemd")]
+	if *crate::systemd::is_systemd_used() {
+		if let Ok((cmd, Some(pid))) = pman.get_exe_and_pid(key).await {
+			if let Err(err) = crate::systemd::spawn_scope(cmd.clone(), vec![pid]).await {
+				warn!(
+					"Failed to spawn scope for {}. Creating transient unit failed with {}",
+					cmd, err
+				);
+			}
+		}
+	}
+	#[cfg(not(feature = "systemd"))]
+	let _ = (pman, key);
 }

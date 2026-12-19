@@ -327,10 +327,12 @@ async fn start(
 				notif_key.clone(),
 				daemon_env_vars.clone(),
 				daemon_notifications_fd,
+				false,
 				panel_span.clone(),
 				panel_name_static,
 				panel_key.clone(),
 				panel_env_vars.clone(),
+				true,
 			))
 			.await
 			.expect("failed to start notifications daemon"),
@@ -346,10 +348,12 @@ async fn start(
 				panel_key.clone(),
 				panel_env_vars,
 				panel_notifications_fd,
+				true,
 				notifications_span,
 				notifications_name_static,
 				notif_key,
 				daemon_env_vars,
+				false,
 			))
 			.await
 			.expect("failed to start panel"),

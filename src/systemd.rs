@@ -72,26 +72,38 @@ pub async fn get_systemd_env() -> Result<Vec<EnvVar>, zbus::Error> {
 	Ok(out)
 }
 
+/// The scope a command runs in: its program name without the directory, plus
+/// `.scope`. The name has no pid or other variable part, so a unit can be matched by it.
+pub fn scope_unit_name(command: &str) -> String {
+	let program = command.rsplit('/').next().unwrap_or(command);
+	format!("{program}.scope")
+}
+
 #[cfg(feature = "systemd")]
 /// Spawn a systemd scope unit with the given name and PIDs.
-pub async fn spawn_scope(mut command: String, pids: Vec<u32>) -> Result<(), zbus::Error> {
+pub async fn spawn_scope(command: String, pids: Vec<u32>) -> Result<(), zbus::Error> {
 	let connection = Connection::session().await?;
 	let systemd_manager = SystemdManagerProxy::new(&connection).await?;
+	let pid_list = pids.clone();
 	let pids = OwnedValue::try_from(Array::from(pids)).unwrap();
 	let properties: Vec<(String, OwnedValue)> = vec![(String::from("PIDs"), pids)];
-	if command.starts_with('/') {
-		// use the last component of the path as the unit name
-		command = command.rsplit('/').next().unwrap().to_string();
-	}
-	let scope_name = format!("{}.scope", command);
-	systemd_manager
+	let scope_name = scope_unit_name(&command);
+	if let Err(err) = systemd_manager
 		.start_transient_unit(
-			scope_name.to_string(),
+			scope_name.clone(),
 			String::from("replace"),
 			properties,
 			Vec::new(),
 		)
-		.await?;
+		.await
+	{
+		// The name is taken when the program's earlier scope still holds a process, such
+		// as a child that outlived a crashed parent: join that scope instead.
+		systemd_manager
+			.attach_processes_to_unit(scope_name, String::new(), pid_list)
+			.await
+			.map_err(|_| err)?;
+	}
 	Ok(())
 }
 
@@ -109,5 +121,20 @@ fn run_optional_command(cmd: &str, args: &[&str]) {
 		Err(error) => {
 			warn!("unable to start {} {}: {}", cmd, args.join(" "), error);
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::scope_unit_name;
+
+	#[test]
+	fn a_scope_is_named_after_the_program_without_a_variable_part() {
+		assert_eq!(scope_unit_name("kora-panel"), "kora-panel.scope");
+		assert_eq!(
+			scope_unit_name("/run/current-system/sw/bin/kora-panel"),
+			"kora-panel.scope"
+		);
+		assert_eq!(scope_unit_name("cosmic-panel"), "cosmic-panel.scope");
 	}
 }
