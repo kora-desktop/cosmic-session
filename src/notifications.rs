@@ -26,32 +26,42 @@ pub fn create_socket() -> Result<(OwnedFd, OwnedFd)> {
 	Ok((OwnedFd::from(sock_1), OwnedFd::from(sock_2)))
 }
 
-pub fn notifications_process(
-	span: tracing::Span,
-	cmd: &'static str,
-	key: Arc<Mutex<Option<ProcessKey>>>,
-	mut env_vars: Vec<(String, String)>,
-	fd: OwnedFd,
-	scoped: bool,
-	restart_span: tracing::Span,
-	restart_cmd: &'static str,
-	restart_key: Arc<Mutex<Option<ProcessKey>>>,
-	restart_env_vars: Vec<(String, String)>,
-	restart_scoped: bool,
-) -> Process {
+/// One of the panel and the notifications daemon, which are started as a pair and restart
+/// each other.
+#[derive(Clone)]
+pub struct Peer {
+	pub span: tracing::Span,
+	pub cmd: &'static str,
+	pub key: Arc<Mutex<Option<ProcessKey>>>,
+	pub env_vars: Vec<(String, String)>,
+	/// Whether the program runs in a systemd scope of its own, `<program>.scope`.
+	pub scoped: bool,
+}
+
+pub fn notifications_process(me: Peer, fd: OwnedFd, other: Peer) -> Process {
+	let Peer {
+		span,
+		cmd,
+		mut env_vars,
+		scoped,
+		..
+	} = me.clone();
 	env_vars.retain(|v| &v.0 != "WAYLAND_SOCKET");
 
 	let stdout_span = span.clone();
 	let stderr_span = span.clone();
 	let env_clone = env_vars.clone();
-	Process::new()
-		.with_executable(cmd)
+	let process = if scoped && cfg!(feature = "systemd") && *crate::systemd::is_systemd_used() {
+		// The session binary moves into the scope and then execs the program, so the
+		// program is in its scope before it can start any child.
+		Process::new()
+			.with_executable("/proc/self/exe")
+			.with_args([crate::systemd::EXEC_IN_SCOPE, cmd])
+	} else {
+		Process::new().with_executable(cmd)
+	};
+	process
 		.with_fds(move || vec![fd])
-		.with_on_start(move |pman, pkey, _will_restart| async move {
-			if scoped {
-				put_in_scope(&pman, pkey).await;
-			}
-		})
 		.with_on_stdout(move |_, _, line| {
 			let stdout_span = stdout_span.clone();
 			async move {
@@ -78,7 +88,7 @@ pub fn notifications_process(
 				*v = my_fd.as_raw_fd().to_string();
 			}
 
-			let mut their_env_vars = restart_env_vars.clone();
+			let mut their_env_vars = other.env_vars.clone();
 			if let Some((_k, v)) = their_env_vars
 				.iter_mut()
 				.find(|(k, _v)| k == PANEL_NOTIFICATIONS_FD || k == DAEMON_NOTIFICATIONS_FD)
@@ -87,19 +97,17 @@ pub fn notifications_process(
 			}
 
 			let new_process = notifications_process(
-				restart_span.clone(),
-				restart_cmd,
-				restart_key.clone(),
-				their_env_vars.clone(),
+				Peer {
+					env_vars: their_env_vars,
+					..other.clone()
+				},
 				their_fd,
-				restart_scoped,
-				span.clone(),
-				cmd,
-				key.clone(),
-				my_env_vars.clone(),
-				scoped,
+				Peer {
+					env_vars: my_env_vars.clone(),
+					..me.clone()
+				},
 			);
-			let restart_key = restart_key.clone();
+			let restart_key = other.key.clone();
 
 			let mut pman_clone = pman.clone();
 			async move {
@@ -128,22 +136,4 @@ pub fn notifications_process(
 			}
 		})
 		.with_env(env_vars)
-}
-
-/// Moves a started process into a transient scope of its own, named after its program,
-/// when the session runs under systemd. A failure is logged and the process keeps running.
-pub async fn put_in_scope(pman: &launch_pad::ProcessManager, key: ProcessKey) {
-	#[cfg(feature = "systemd")]
-	if *crate::systemd::is_systemd_used() {
-		if let Ok((cmd, Some(pid))) = pman.get_exe_and_pid(key).await {
-			if let Err(err) = crate::systemd::spawn_scope(cmd.clone(), vec![pid]).await {
-				warn!(
-					"Failed to spawn scope for {}. Creating transient unit failed with {}",
-					cmd, err
-				);
-			}
-		}
-	}
-	#[cfg(not(feature = "systemd"))]
-	let _ = (pman, key);
 }
