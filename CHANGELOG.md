@@ -1,3 +1,15 @@
+# [1.3.0](https://github.com/kora-desktop/cosmic-session/compare/v1.2.11...v1.3.0) (2026-12-19)
+
+
+### Bug Fixes
+
+* **session:** let a restarted panel join its scope [skip ci] ([9612f79](https://github.com/kora-desktop/cosmic-session/commit/9612f797ff21384494248c85327580be6e54fe63))
+
+
+### Features
+
+* **session:** start the panel in its own systemd scope [skip ci] ([5afd393](https://github.com/kora-desktop/cosmic-session/commit/5afd393cd47d9b218b518a64c0600fa8367117b4))
+
 ## [1.2.11](https://github.com/kora-desktop/cosmic-session/compare/v1.2.10...v1.2.11) (2026-12-18)
 
 

@@ -1,6 +1,6 @@
 Name:           cosmic-session
 Epoch:          1
-Version: 1.2.11
+Version: 1.3.0
 Release:        1%{?dist}
 Summary:        COSMIC Session Manager (Playtron fork)
 
