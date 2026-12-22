@@ -6,6 +6,7 @@ mod a11y;
 mod comp;
 mod notifications;
 mod process;
+mod scope;
 mod service;
 mod systemd;
 
@@ -25,7 +26,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::{borrow::Cow, env, os::fd::AsRawFd, sync::Arc};
 #[cfg(feature = "systemd")]
-use systemd::{get_systemd_env, is_systemd_used, spawn_scope};
+use systemd::{get_systemd_env, is_systemd_used};
 use tokio::{
 	sync::{
 		Mutex,
@@ -62,8 +63,8 @@ fn session_components(listed: Option<&str>) -> Vec<String> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
 	let mut args = env::args_os().skip(1);
-	if args.next().is_some_and(|arg| arg == systemd::EXEC_IN_SCOPE) {
-		let err = systemd::exec_in_scope(args.collect()).await;
+	if args.next().is_some_and(|arg| arg == scope::EXEC_IN_SCOPE) {
+		let err = scope::exec_when_told(&args.collect::<Vec<_>>());
 		eprintln!("Failed to start the program: {err}");
 		std::process::exit(127);
 	}
@@ -533,6 +534,7 @@ async fn start_component(
 	let stderr_span_clone = stderr_span.clone();
 	let cmd = cmd.into();
 	let cmd_clone = cmd.clone();
+	let program = cmd.clone();
 
 	if let Err(err) = process_manager
 		.start(
@@ -553,19 +555,14 @@ async fn start_component(
 					}
 					.instrument(stderr_span)
 				})
-				.with_on_start(move |pman, pkey, _will_restart| async move {
+				.with_on_start(move |pman, key, _| {
 					#[cfg(feature = "systemd")]
 					if *is_systemd_used() {
-						if let Ok((innr_cmd, Some(pid))) = pman.get_exe_and_pid(pkey).await {
-							if let Err(err) = spawn_scope(innr_cmd.clone(), vec![pid]).await {
-								warn!(
-									"Failed to spawn scope for {}. Creating transient unit failed \
-									 with {}",
-									innr_cmd, err
-								);
-							};
-						}
+						scope::keep_in_scope(pman, key, program.to_string(), false);
 					}
+					#[cfg(not(feature = "systemd"))]
+					let _ = (pman, key, &program);
+					async {}
 				})
 				.with_on_exit(move |mut _pman, _key, err_code, _will_restart| {
 					if let Some(err) = err_code {

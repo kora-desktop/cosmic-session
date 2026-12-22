@@ -9,6 +9,8 @@ use std::{
 use tokio::sync::Mutex;
 use tracing::Instrument;
 
+use crate::scope;
+
 pub fn create_socket() -> Result<(OwnedFd, OwnedFd)> {
 	// Create a new pair of unnamed Unix sockets
 	let (sock_1, sock_2) = UnixStream::pair().wrap_err("failed to create socket pair")?;
@@ -51,16 +53,7 @@ pub fn notifications_process(me: Peer, fd: OwnedFd, other: Peer) -> Process {
 	let stdout_span = span.clone();
 	let stderr_span = span.clone();
 	let env_clone = env_vars.clone();
-	let process = if scoped && cfg!(feature = "systemd") && *crate::systemd::is_systemd_used() {
-		// The session binary moves into the scope and then execs the program, so the
-		// program is in its scope before it can start any child.
-		Process::new()
-			.with_executable("/proc/self/exe")
-			.with_args([crate::systemd::EXEC_IN_SCOPE, cmd])
-	} else {
-		Process::new().with_executable(cmd)
-	};
-	process
+	scope::process(cmd, scoped)
 		.with_fds(move || vec![fd])
 		.with_on_stdout(move |_, _, line| {
 			let stdout_span = stdout_span.clone();
