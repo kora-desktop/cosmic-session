@@ -50,6 +50,7 @@ pub fn stop_systemd_target() {
 
 /// Determine if systemd is used as the init system. This should work on all
 /// linux distributions.
+#[cfg_attr(not(feature = "systemd"), allow(dead_code))]
 pub fn is_systemd_used() -> &'static bool {
 	static IS_SYSTEMD_USED: OnceLock<bool> = OnceLock::new();
 	IS_SYSTEMD_USED.get_or_init(|| Path::new("/run/systemd/system").exists())

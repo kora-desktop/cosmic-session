@@ -82,6 +82,8 @@ mod keeper {
 	const ATTEMPT: Duration = Duration::from_secs(40);
 	const FIRST_PAUSE: Duration = Duration::from_millis(100);
 	const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+	/// While a program is held back for its scope, so one that is free soon is still in time.
+	const LONGEST_PAUSE_HELD: Duration = Duration::from_millis(200);
 
 	/// The scope a command runs in: its program name without the directory, plus `.scope`. The
 	/// name has no pid or other variable part, so a unit can be matched by it.
@@ -92,7 +94,7 @@ mod keeper {
 
 	/// Moves the process `key` runs now into the scope of `program`, in the background, and tries
 	/// again until it is there or has ended. A `held` one is told to begin once it is there, or
-	/// when the first attempt fails or takes too long.
+	/// after [`HOLD`].
 	pub fn keep_in_scope(pman: ProcessManager, key: ProcessKey, program: String, held: bool) {
 		tokio::spawn(async move {
 			let Ok(Some(pid)) = pman.get_pid(key).await else {
@@ -140,33 +142,37 @@ mod keeper {
 		fn holds(&self, scope: &str, pid: u32) -> bool;
 	}
 
-	/// Returns once the process is in its scope. Sends `begin` then, or before it when the scope
-	/// has to wait.
+	/// Returns once the process is in its scope. Sends `begin` then, or after [`HOLD`] when the
+	/// scope takes longer.
 	async fn settle(units: &impl Units, program: &str, pid: u32, begin: oneshot::Sender<()>) {
 		let scope = scope_unit_name(program);
 		let since = Instant::now();
-		let mut pause = FIRST_PAUSE;
+		let mut pause = Duration::ZERO;
 		let mut held = Some(begin);
-		let begin_outside = |begin: oneshot::Sender<()>, why: &str| {
-			warn!("Failed to start {program} in {scope}, trying again: {why}");
-			_ = begin.send(());
-		};
+		let mut why = format!("systemd has not moved it within {HOLD:?}");
 		let hold = sleep(HOLD);
 		tokio::pin!(hold);
 		loop {
-			let attempt = timeout(ATTEMPT, enter(units, &scope, pid));
+			let wait = pause;
+			let attempt = async {
+				if !wait.is_zero() {
+					sleep(wait).await;
+				}
+				timeout(ATTEMPT, enter(units, &scope, pid)).await
+			};
 			tokio::pin!(attempt);
 			let entered = loop {
 				tokio::select! {
 					entered = &mut attempt => break entered,
 					() = &mut hold, if held.is_some() => {
+						warn!("Failed to start {program} in {scope}, trying again: {why}");
 						if let Some(begin) = held.take() {
-							begin_outside(begin, &format!("systemd has not moved it within {HOLD:?}"));
+							_ = begin.send(());
 						}
 					}
 				}
 			};
-			let why = match entered {
+			why = match entered {
 				Ok(Ok(())) => {
 					match held.take() {
 						Some(begin) => _ = begin.send(()),
@@ -177,11 +183,12 @@ mod keeper {
 				Ok(Err(why)) => why,
 				Err(_) => format!("systemd did not answer within {ATTEMPT:?}"),
 			};
-			if let Some(begin) = held.take() {
-				begin_outside(begin, &why);
-			}
-			sleep(pause).await;
-			pause = (pause * 2).min(LONGEST_PAUSE);
+			let longest = if held.is_some() {
+				LONGEST_PAUSE_HELD
+			} else {
+				LONGEST_PAUSE
+			};
+			pause = (pause * 2).clamp(FIRST_PAUSE, longest);
 		}
 	}
 

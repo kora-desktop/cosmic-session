@@ -157,17 +157,17 @@ async fn a_move_systemd_gives_up_on_is_asked_for_again() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn without_a_systemd_the_panel_begins_at_once_and_is_moved_when_one_comes() {
+async fn without_a_systemd_the_panel_begins_after_2_s_and_is_moved_when_one_comes() {
 	let units = Fake::default();
 	units.absent.set(true);
 	let comes = async {
 		tokio::time::sleep(Duration::from_secs(600)).await;
-		assert!(units.calls.get() < 40, "{} calls", units.calls.get());
+		assert!(units.calls.get() < 45, "{} calls", units.calls.get());
 		units.absent.set(false);
 	};
 	let ((begun, in_scope, took), ()) = tokio::join!(settled(&units), comes);
 	assert!(!in_scope);
-	assert_eq!(begun, Duration::ZERO);
+	assert_eq!(begun, HOLD);
 	assert!(took <= Duration::from_secs(600) + LONGEST_PAUSE, "{took:?}");
 }
 
@@ -188,8 +188,22 @@ async fn a_panel_never_joins_a_scope_that_is_being_stopped() {
 	};
 	let ((begun, in_scope, took), ()) = tokio::join!(settled(&units), ends);
 	assert!(!in_scope);
-	assert_eq!(begun, Duration::ZERO);
+	assert_eq!(begun, HOLD);
 	assert!(took < Duration::from_secs(8), "{took:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scope_that_is_free_within_2_s_still_gets_the_panel_before_it_begins() {
+	for (state, delegated) in [(State::Stopping, true), (State::Running, false)] {
+		let units = Fake::with(state, delegated, &[7]);
+		let ends = async {
+			tokio::time::sleep(Duration::from_millis(1_500)).await;
+			units.ends();
+		};
+		let ((begun, in_scope, _), ()) = tokio::join!(settled(&units), ends);
+		assert!(in_scope, "{state:?}");
+		assert!(begun < HOLD, "{begun:?}");
+	}
 }
 
 #[tokio::test(start_paused = true)]
@@ -209,7 +223,7 @@ async fn a_scope_that_cannot_be_joined_is_taken_over_once_it_is_free() {
 	};
 	let ((begun, in_scope, took), ()) = tokio::join!(settled(&units), ends);
 	assert!(!in_scope);
-	assert_eq!(begun, Duration::ZERO);
+	assert_eq!(begun, HOLD);
 	assert!(took < Duration::from_secs(20) + LONGEST_PAUSE, "{took:?}");
 }
 
