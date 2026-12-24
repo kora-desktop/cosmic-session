@@ -1,3 +1,13 @@
+## [1.3.1](https://github.com/kora-desktop/cosmic-session/compare/v1.3.0...v1.3.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **deps:** update serde_json and url past RUSTSEC-2026-0649/0650/0659/0592 [skip ci] ([cd89d2f](https://github.com/kora-desktop/cosmic-session/commit/cd89d2fa0578b4440987e7f13d62e375c7d998bf))
+* **session:** hold the panel through quick retries for its scope [skip ci] ([6d714ac](https://github.com/kora-desktop/cosmic-session/commit/6d714ac9c88463c58c3b3ef7ec87ba8299b18571))
+* **session:** keep trying to move the panel and components into their scopes [skip ci] ([2cd63f6](https://github.com/kora-desktop/cosmic-session/commit/2cd63f682138f80b76e7842ed5f78f683ac31555))
+* **session:** start a program again only once the one before it is gone [skip ci] ([7819e95](https://github.com/kora-desktop/cosmic-session/commit/7819e950d45f3cda7a56148a8307b0231de12f03))
+
 # [1.3.0](https://github.com/kora-desktop/cosmic-session/compare/v1.2.11...v1.3.0) (2026-12-19)
 
 
