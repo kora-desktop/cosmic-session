@@ -3,6 +3,8 @@ use launch_pad::ProcessManager;
 use tokio::sync::mpsc;
 use tracing::Instrument;
 
+use crate::process::{ENDS_WITHIN, Life, Running};
+
 const ORCA: Option<&'static str> = option_env!("ORCA");
 
 /// Resolve the screen reader executable.
@@ -25,7 +27,7 @@ pub async fn start_a11y(
 	pman: ProcessManager,
 ) -> color_eyre::Result<()> {
 	let (tx, mut rx) = mpsc::unbounded_channel();
-	let mut process_key = None;
+	let mut running: Option<Running> = None;
 	let conn = zbus::Connection::session().await?;
 	// Uncached: a property cache gives up for good if org.a11y.Bus is missing when it starts.
 	let proxy = cosmic_dbus_a11y::StatusProxy::builder(&conn)
@@ -64,8 +66,10 @@ pub async fn start_a11y(
 	while let Some(enabled) = rx.recv().await {
 		let stdout_span = info_span!(parent: None, "screen-reader");
 		let stderr_span = stdout_span.clone();
-		if enabled && process_key.is_none() {
+		if enabled && running.is_none() {
 			// spawn orca
+			let life = Life::default();
+			let ended = life.ended.clone();
 			match pman
 				.start(
 					// A session that began with accessibility off may carry these; they would
@@ -87,22 +91,29 @@ pub async fn start_a11y(
 								warn!("{}", line);
 							}
 							.instrument(stderr_span)
+						})
+						.with_cancel_timeout(ENDS_WITHIN)
+						.with_on_exit(move |_, _, _, will_restart| {
+							if !will_restart {
+								ended.cancel();
+							}
+							async {}
 						}),
 				)
 				.await
 			{
 				Ok(key) => {
-					process_key = Some(key);
+					running = Some(Running { key, life });
 				}
 				Err(err) => {
 					tracing::error!("Failed to start screen reader {err:?}");
 				}
 			}
-		} else if !enabled && process_key.is_some() {
-			// kill orca
-			info!("Stopping screen reader");
-			if let Err(err) = pman.stop_process(process_key.take().unwrap()).await {
-				tracing::error!("Failed to stop screen reader. {err:?}")
+		} else if !enabled {
+			if let Some(old) = running.take() {
+				// kill orca
+				info!("Stopping screen reader");
+				old.stop(&pman).await;
 			}
 		}
 	}
