@@ -185,16 +185,16 @@ fn notifications_process(me: Peer, fd: OwnedFd, other: Peer, turn: Turn, life: L
 
 #[cfg(test)]
 mod tests {
-	use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+	use std::{fs, path::PathBuf, time::Duration};
 
 	use launch_pad::RestartMode;
 	use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
 	use super::*;
 
-	/// Stand-ins for the two programs. Each writes what it does to a log: the panel runs only
-	/// while it holds a lock, as a program that allows one instance does, and sends its pid to
-	/// the daemon.
+	/// Stand-ins for the two programs. Each writes what it does to a log: the panel leaves
+	/// while another one runs, as a program that allows one instance does, and sends its pid
+	/// to the daemon.
 	struct Session {
 		dir: PathBuf,
 		pman: ProcessManager,
@@ -206,25 +206,28 @@ mod tests {
 			let dir = std::env::temp_dir().join(format!("pair-{name}-{}", std::process::id()));
 			_ = fs::remove_dir_all(&dir);
 			fs::create_dir_all(&dir).unwrap();
-			let program = |name: &str, body: &str| -> &'static str {
+			// Bash itself is what starts, with the script to read: a file just written can be
+			// too busy to run.
+			let program = |name: &str, body: &str| {
 				let path = dir.join(name);
-				let log = dir.join("log");
-				let text = format!("#!/usr/bin/env bash\nlog={}\n{body}", log.display());
+				let text = format!("log={}\n{body}", dir.join("log").display());
 				fs::write(&path, text).unwrap();
-				fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-				path.to_str().unwrap().to_owned().leak()
+				let env = vec![("BASH_ENV".to_owned(), path.display().to_string())];
+				Peer::new(tracing::Span::none(), "bash", env, false)
 			};
-			// What it runs must not keep the lock when it is killed.
 			let panel = program(
 				"panel",
 				&format!(
-					r#"exec {{lock}}>"$log.lock"
-					flock -n $lock || {{ echo "panel refused" >>"$log"; exit 0; }}
-					wait_for() {{ eval "sleep $1 $lock>&-"; }}
+					r#"other=$(cat "$log.pid" 2>/dev/null)
+					if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
+						echo "panel refused" >>"$log"
+						exit 0
+					fi
+					echo $$ >"$log.pid"
 					trap '{on_term}' TERM
 					echo "panel began $$" >>"$log"
 					echo $$ >&"$PANEL_NOTIFICATIONS_FD"
-					while :; do wait_for 0.02; done"#
+					while :; do sleep 0.02; done"#
 				),
 			);
 			let daemon = program(
@@ -240,8 +243,7 @@ mod tests {
 			pman.set_max_restarts(usize::MAX).await;
 			pman.set_restart_mode(RestartMode::ExponentialBackoff(Duration::from_millis(10)))
 				.await;
-			let peer = |cmd| Peer::new(tracing::Span::none(), cmd, Vec::new(), false);
-			start_pair(&pman, peer(daemon), peer(panel)).await.unwrap();
+			start_pair(&pman, daemon, panel).await.unwrap();
 			let session = Self { dir, pman };
 			session.joined(&[]).await;
 			session
@@ -307,7 +309,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn a_panel_that_ends_slowly_is_gone_before_the_next_one_starts() {
-		let session = Session::start("slow", "wait_for 0.5; exit 0").await;
+		let session = Session::start("slow", "sleep 0.5; exit 0").await;
 		let mut pair = session.joined(&[]).await;
 		for _ in 0..2 {
 			pair = session.after_the_end_of(&pair[..1], pair).await;
@@ -330,7 +332,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn two_that_crash_together_come_back_as_one_pair() {
-		let session = Session::start("both", "wait_for 0.2; exit 0").await;
+		let session = Session::start("both", "sleep 0.2; exit 0").await;
 		let mut pair = session.joined(&[]).await;
 		for turn in 0..4 {
 			let mut killed = pair;
