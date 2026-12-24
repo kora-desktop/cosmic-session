@@ -12,7 +12,6 @@ mod systemd;
 
 use async_signals::Signals;
 use color_eyre::{Result, eyre::WrapErr};
-use cosmic_notifications_util::{DAEMON_NOTIFICATIONS_FD, PANEL_NOTIFICATIONS_FD};
 use futures_util::StreamExt;
 #[cfg(feature = "autostart")]
 use itertools::Itertools;
@@ -24,12 +23,11 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 #[cfg(feature = "autostart")]
 use std::process::{Command, Stdio};
-use std::{borrow::Cow, env, os::fd::AsRawFd, sync::Arc};
+use std::{borrow::Cow, env, sync::Arc};
 #[cfg(feature = "systemd")]
 use systemd::{get_systemd_env, is_systemd_used};
 use tokio::{
 	sync::{
-		Mutex,
 		mpsc::{Receiver, Sender},
 		oneshot,
 	},
@@ -39,7 +37,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, metadata::LevelFilter};
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
-use crate::notifications::{Peer, notifications_process};
+use crate::notifications::Peer;
 #[cfg(feature = "autostart")]
 const AUTOSTART_DIR: &'static str = "autostart";
 #[cfg(feature = "autostart")]
@@ -293,23 +291,6 @@ async fn start(
 	// start a11y if configured
 	tokio::spawn(a11y::start_a11y(env_vars.clone(), process_manager.clone()));
 
-	let (panel_notifications_fd, daemon_notifications_fd) =
-		notifications::create_socket().expect("Failed to create notification socket");
-
-	let mut daemon_env_vars = env_vars.clone();
-	daemon_env_vars.push((
-		DAEMON_NOTIFICATIONS_FD.to_string(),
-		daemon_notifications_fd.as_raw_fd().to_string(),
-	));
-	let mut panel_env_vars = env_vars.clone();
-	panel_env_vars.push((
-		PANEL_NOTIFICATIONS_FD.to_string(),
-		panel_notifications_fd.as_raw_fd().to_string(),
-	));
-
-	let panel_key = Arc::new(Mutex::new(None));
-	let notif_key = Arc::new(Mutex::new(None));
-
 	// SESSION_PANEL env var allows overriding the panel binary (defaults to cosmic-panel)
 	let panel_name: String =
 		std::env::var("SESSION_PANEL").unwrap_or_else(|_| "cosmic-panel".to_string());
@@ -326,46 +307,18 @@ async fn start(
 	let panel_span =
 		tracing::span!(parent: None, tracing::Level::INFO, "panel", name = %panel_name);
 
-	let notifications = Peer {
-		span: notifications_span,
-		cmd: notifications_name_static,
-		key: notif_key.clone(),
-		env_vars: daemon_env_vars,
-		scoped: false,
-	};
-	let panel = Peer {
-		span: panel_span,
-		cmd: panel_name_static,
-		key: panel_key.clone(),
-		env_vars: panel_env_vars,
-		scoped: true,
-	};
-
-	let mut guard = notif_key.lock().await;
-	*guard = Some(
-		process_manager
-			.start(notifications_process(
-				notifications.clone(),
-				daemon_notifications_fd,
-				panel.clone(),
-			))
-			.await
-			.expect("failed to start notifications daemon"),
-	);
-	drop(guard);
-
-	let mut guard = panel_key.lock().await;
-	*guard = Some(
-		process_manager
-			.start(notifications_process(
-				panel,
-				panel_notifications_fd,
-				notifications,
-			))
-			.await
-			.expect("failed to start panel"),
-	);
-	drop(guard);
+	notifications::start_pair(
+		&process_manager,
+		Peer::new(
+			notifications_span,
+			notifications_name_static,
+			env_vars.clone(),
+			false,
+		),
+		Peer::new(panel_span, panel_name_static, env_vars.clone(), true),
+	)
+	.await
+	.expect("failed to start the panel and the notifications daemon");
 
 	for component in session_components(std::env::var("SESSION_COMPONENTS").ok().as_deref()) {
 		let span =
